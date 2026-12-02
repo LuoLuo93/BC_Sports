@@ -114,18 +114,15 @@ public class ErpEmployeeSyncServiceImpl implements ErpEmployeeSyncService {
 
     @Override
     public PageResult<ErpEmployeeVO> pageLeavings(PageQuery pageQuery, ErpEmployeeQueryDTO queryDTO) {
+        // 离职页签默认展示全部历史离职者，不默认近30天(2026-12-02 用户拍板)：
+        // 页面=全量查看，用户仍可按日期过滤；定时任务的首触一周窗口只作用于
+        // selectPendingLeavings(圈人 SQL)，与页面查询互不影响
         String startDate = null;
         String endDate = null;
 
         if (queryDTO != null) {
             startDate = queryDTO.getStartDate();
             endDate = queryDTO.getEndDate();
-        }
-
-        if ((startDate == null || startDate.isEmpty()) && (endDate == null || endDate.isEmpty())) {
-            LocalDate today = LocalDate.now();
-            startDate = today.minusDays(30).format(DATE_FMT);
-            endDate = today.format(DATE_FMT);
         }
 
         String staffName = queryDTO != null ? queryDTO.getStaffName() : null;

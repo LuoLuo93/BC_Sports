@@ -114,9 +114,11 @@ public class ErpEmployeeSyncServiceImpl implements ErpEmployeeSyncService {
 
     @Override
     public PageResult<ErpEmployeeVO> pageLeavings(PageQuery pageQuery, ErpEmployeeQueryDTO queryDTO) {
-        // 离职页签默认展示全部历史离职者，不默认近30天(2026-12-02 用户拍板)：
-        // 页面=全量查看，用户仍可按日期过滤；定时任务的首触一周窗口只作用于
-        // selectPendingLeavings(圈人 SQL)，与页面查询互不影响
+        // 离职页签展示所有离职员工(2026-12-02 用户拍板)，两层放开：
+        // ①不默认近30天日期窗口(全部历史)；②不限终端店铺树——IHR 会在离职后把人调到总部组
+        // (蒋蒙蒙/郑林明实证)，按"离职时部门"过滤会让近期离职者从页面消失。
+        // 树外者同步状态显示"未同步"属正常：定时任务圈人(selectPendingLeavings)仍限
+        // 终端店铺树+首触一周窗口，树外人按业务永不处理，页面只是看，与任务互不影响。
         String startDate = null;
         String endDate = null;
 
@@ -130,10 +132,8 @@ public class ErpEmployeeSyncServiceImpl implements ErpEmployeeSyncService {
         Integer syncStatus = queryDTO != null ? queryDTO.getSyncStatus() : null;
 
         List<String> excludedStaffNos = exclusionMapper.selectActiveStaffNos(2);
-        List<String> shopDeptIds = mapper.selectShopDepartmentIds();
-        if (shopDeptIds.isEmpty()) {
-            return buildPageResult(Collections.emptyList(), 0, pageQuery.getPageNum(), pageQuery.getPageSize());
-        }
+        // 页面不限树:传空列表让 mapper 的树过滤 <if> 跳过(任务圈人仍限树内)
+        List<String> shopDeptIds = Collections.emptyList();
 
         long total = mapper.countLeaving(staffName, staffNo, syncStatus, startDate, endDate, excludedStaffNos, shopDeptIds);
 

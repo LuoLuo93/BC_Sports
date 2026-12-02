@@ -2,6 +2,7 @@ package com.bcsport.admin.task.erp;
 
 import cn.hutool.json.JSONObject;
 import com.bcsport.admin.entity.ihr.IhrEmployeeDetail;
+import com.bcsport.admin.vo.ErpEmployeeBaseVO;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -87,15 +88,28 @@ public class IhrToBjErpConverter {
     }
 
     /**
-     * 离职员工修改参数（只更新在职状态和离职日期），REST v3 id 协议（同步迁移，功能仍禁用）
+     * 离职报文：走变动同一接口 ObjectModify（REST v3：id 定位 + partial_update=true）
+     * <p>
+     * 报文口径：接口必填入参一律回显伯俊ERP现值（不取 IHR），只改两处——
+     * 在职状况 INCUMBENCY_STS=离职（字典值 D）、营业员 ISSALER=N。
+     * 店长/离职日期等其余字段不传，由 partial_update 保护原值。
+     *
+     * @param erp 按工号查到的 ERP 员工现值
      */
-    public static JSONObject toLeavingParams(IhrEmployeeDetail detail, Long erpId) {
+    public static JSONObject toLeavingParams(ErpEmployeeBaseVO erp) {
         JSONObject data = new JSONObject();
         data.set("table", "14630");
-        data.set("id", erpId);
+        data.set("id", erp.getId());
         data.set("partial_update", true);
+
+        // 必填入参回显 ERP 现值；ERP 本身缺值的必填项不传（传空反而可能触发必填校验），原值由 partial_update 保护
+        putIfNotBlank(data, "NAME", erp.getName());
+        putIfNotBlank(data, "C_CUSTOMER_ID__NAME", erp.getCustomerName());
+        putIfNotBlank(data, "C_STORE_ID__NAME", erp.getStoreName());
+        putIfNotBlank(data, "HANDSET", erp.getHandset());
+
         data.set("INCUMBENCY_STS", "离职");
-        putIfNotNull(data, "END_DATE", formatDate(detail.getLeaveDate()));
+        data.set("ISSALER", "N");
         return data;
     }
 

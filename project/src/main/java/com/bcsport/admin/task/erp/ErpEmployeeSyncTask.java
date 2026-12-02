@@ -6,7 +6,9 @@ import com.bcsport.admin.entity.ihr.IhrEmployeeDetail;
 import com.bcsport.admin.erpmapper.BjerpEmployeeMapper;
 import com.bcsport.admin.ihrmapper.ErpEmployeeSyncStatusMapper;
 import com.bcsport.admin.ihrmapper.IhrEmployeeDetailMapper;
+import com.bcsport.admin.ihrmapper.IhrEmployeeExclusionMapper;
 import com.bcsport.admin.service.ErpEmployeeSyncService;
+import com.bcsport.admin.vo.ErpEmployeeBaseVO;
 import com.bcsport.admin.vo.ErpEmployeeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +29,7 @@ import java.util.List;
  * <ul>
  *   <li>入职(ObjectCreate): 新增员工到ERP（协议未变，NO=工号）</li>
  *   <li>变更(ObjectModify): 查现值→比对→只发差异字段；ERP无此工号降级入职创建</li>
- *   <li>离职(ObjectModify): 更新ERP员工为离职状态（已同步迁移id协议，功能暂禁用）</li>
+ *   <li>离职(ObjectModify): 走变动同一接口，必填入参回显ERP现值，只改 在职状况=离职(D)+营业员=N</li>
  * </ul>
  */
 @Slf4j
@@ -50,6 +52,9 @@ public class ErpEmployeeSyncTask {
 
     @Autowired
     private BjerpEmployeeMapper bjerpEmployeeMapper;
+
+    @Autowired
+    private IhrEmployeeExclusionMapper exclusionMapper;
 
     public static boolean isSyncing() {
         return syncing;
@@ -107,15 +112,16 @@ public class ErpEmployeeSyncTask {
                 skipCount += result[2];
             }
 
-            // 3. 离职同步（ERP离职接口暂未提供，先注释）
-            // List<ErpEmployeeVO> leavings = syncStatusMapper.selectPendingLeavings();
-            // log.info("待同步离职人员: {}", leavings.size());
-            // for (ErpEmployeeVO vo : leavings) {
-            //     int[] result = syncOne("LEAVING", vo.getEmployeeId(), vo.getStaffName(), vo.getStaffNo());
-            //     successCount += result[0];
-            //     failCount += result[1];
-            //     skipCount += result[2];
-            // }
+            // 3. 离职同步（按状态捞：未同步/失败/同步时间早于离职日期，不设日期窗口——
+            //    IHR 补录离职常晚于官方离职日数天，窗口会永久漏人，同企微离职同步 10-13 的教训）
+            List<ErpEmployeeVO> leavings = syncStatusMapper.selectPendingLeavings();
+            log.info("待同步离职人员: {}", leavings.size());
+            for (ErpEmployeeVO vo : leavings) {
+                int[] result = syncOne("LEAVING", vo.getEmployeeId(), vo.getStaffName(), vo.getStaffNo());
+                successCount += result[0];
+                failCount += result[1];
+                skipCount += result[2];
+            }
 
         } finally {
             synchronized (ErpEmployeeSyncTask.class) {
@@ -160,6 +166,16 @@ public class ErpEmployeeSyncTask {
                     return new int[]{0, 0, 1};
             }
 
+            // 未调用ERP即结束（如ERP无此工号/记录已作废/在离职排除名单）：按已跳过落状态与日志
+            if (result.skipped) {
+                log.info("同步跳过({}): syncType={}, staffNo={}, staffName={}, employeeId={}",
+                        result.skipReason, syncType, staffNo, staffName, employeeId);
+                erpSyncService.markSyncSkipped(syncType, employeeId, staffName, staffNo);
+                erpSyncService.recordLog(syncType, employeeId, staffName, staffNo, 3,
+                        result.requestBody, result.responseBody, result.skipReason);
+                return new int[]{0, 0, 1};
+            }
+
             erpSyncService.markSyncSuccess(syncType, employeeId, staffName, staffNo, result.erpObjectId);
             // 记录成功日志（含完整请求体/响应体）
             erpSyncService.recordLog(syncType, employeeId, staffName, staffNo, 1,
@@ -168,7 +184,7 @@ public class ErpEmployeeSyncTask {
             return new int[]{1, 0, 0};
 
         } catch (Exception e) {
-            String errMsg = e.getMessage();
+            String errMsg = errMsgOf(e);
             // 从异常中提取请求/响应体（业务错误或同步方法抛出）
             String reqBody = extractReqBody(e);
             String respBody = extractRespBody(e);
@@ -201,11 +217,6 @@ public class ErpEmployeeSyncTask {
     public String syncSingle(String syncType, String employeeId) {
         log.info("手动同步单个人员到伯俊ERP, syncType={}, employeeId={}", syncType, employeeId);
 
-        // 离职接口暂未提供
-        if ("LEAVING".equals(syncType)) {
-            return "ERP离职同步接口暂未提供";
-        }
-
         try {
             IhrEmployeeDetail detail = employeeDetailMapper.selectById(employeeId);
             if (detail == null) {
@@ -218,9 +229,11 @@ public class ErpEmployeeSyncTask {
             String staffName = detail.getStaffName();
             String staffNo = detail.getStaffNo();
 
-            // 离职状态(LEAVED/QUIT)不同步到ERP（同步状态标跳过并留日志，页面可追溯原因）
+            // 入职/变动：员工已是离职状态(LEAVED/QUIT)则不同步到ERP（同步状态标跳过并留日志，页面可追溯原因）；
+            // 离职同步本身就是处理已离职员工，不受此守卫限制
             String staffStatus = detail.getStaffStatus();
-            if ("LEAVED".equals(staffStatus) || "QUIT".equals(staffStatus)) {
+            if (!"LEAVING".equals(syncType)
+                    && ("LEAVED".equals(staffStatus) || "QUIT".equals(staffStatus))) {
                 String msg = "员工已离职(" + staffStatus + "), 跳过同步";
                 erpSyncService.markSyncSkipped(syncType, employeeId, staffName, staffNo);
                 erpSyncService.recordLog(syncType, employeeId, staffName, staffNo, 3, null, null, msg);
@@ -244,13 +257,22 @@ public class ErpEmployeeSyncTask {
                     return err;
             }
 
+            // 未调用ERP即结束（如ERP无此工号/记录已作废/在离职排除名单）：按已跳过落状态与日志
+            if (result.skipped) {
+                erpSyncService.markSyncSkipped(syncType, employeeId, staffName, staffNo);
+                erpSyncService.recordLog(syncType, employeeId, staffName, staffNo, 3,
+                        result.requestBody, result.responseBody, result.skipReason);
+                // 带"已跳过"字样：Controller 按非错误返回，前端弹绿色提示
+                return "已跳过: " + result.skipReason;
+            }
+
             // 成功：写入同步状态 + 记录日志
             erpSyncService.markSyncSuccess(syncType, employeeId, staffName, staffNo, result.erpObjectId);
             erpSyncService.recordLog(syncType, employeeId, staffName, staffNo, 1,
                     result.requestBody, result.responseBody, null);
             return null;
         } catch (Exception e) {
-            String errMsg = e.getMessage();
+            String errMsg = errMsgOf(e);
             String reqBody = extractReqBody(e);
             String respBody = extractRespBody(e);
             try {
@@ -347,20 +369,46 @@ public class ErpEmployeeSyncTask {
     }
 
     /**
-     * 离职同步 - ObjectModify 更新伯俊ERP员工为离职状态（REST v3 id 协议，功能仍禁用）
+     * 离职同步 - 走变动同一接口 ObjectModify（id 定位 + partial_update）
+     * <p>
+     * 报文口径：接口必填入参一律回显伯俊ERP现值，不取 IHR——
+     * 离职者的 IHR 部门名可能已漂移，回显 ERP 自己的值不会卡住离职；
+     * 只改两处：在职状况 INCUMBENCY_STS=离职（字典值 D）、营业员 ISSALER=N。
+     * <p>
+     * 前提不满足时不调接口直接按"已跳过"结束（ERP 无此工号若按失败会被每班无限重捞）：
+     * 工号为空 / 在离职排除名单 / ERP 无此工号 / ERP 记录已作废。
+     * ERP 已是目标状态则记成功不调接口（历史离职者多数 ERP 早已手工办过离职）。
      */
     private SyncResult syncLeaving(IhrEmployeeDetail detail) {
-        Long erpId = bjerpEmployeeMapper.selectIdByStaffNo(detail.getStaffNo());
-        if (erpId == null) {
-            throw new BjErpApiClient.BusinessCallException(
-                    "员工 " + detail.getStaffName() + "(" + detail.getStaffNo() + ") 在伯俊ERP无记录, 无法置离职", null, null);
+        String staffNo = detail.getStaffNo() == null ? "" : detail.getStaffNo().trim();
+        String staffName = detail.getStaffName();
+
+        if (exclusionMapper.checkExcluded(staffName, staffNo, 2)) {
+            return SyncResult.skipped("在离职排除名单中");
         }
-        JSONObject data = IhrToBjErpConverter.toLeavingParams(detail, erpId);
-        log.debug("离职同步: staffNo={}, staffName={}, erpId={}, params={}",
-                detail.getStaffNo(), detail.getStaffName(), erpId, data);
+        if (staffNo.isEmpty()) {
+            return SyncResult.skipped("IHR工号为空, 无法定位ERP员工");
+        }
+
+        ErpEmployeeBaseVO erp = bjerpEmployeeMapper.selectBaseByStaffNo(staffNo);
+        if (erp == null) {
+            return SyncResult.skipped("伯俊ERP无此工号(" + staffNo + ")");
+        }
+        if (!"Y".equals(erp.getIsactive())) {
+            return SyncResult.skipped("伯俊ERP员工记录已作废(" + staffNo + ")");
+        }
+        if ("D".equals(erp.getIncumbencySts()) && "N".equals(erp.getIssaler())) {
+            log.info("ERP已是离职状态, 无需调用接口: staffNo={}, staffName={}, erpId={}",
+                    staffNo, staffName, erp.getId());
+            // 文案别用字段名"在职状况"拼句子：用户会读成"ERP已是在职"
+            return SyncResult.unchanged(erp.getId(), "(ERP当前已是离职且营业员=N, 与目标一致, 未调用接口)");
+        }
+
+        JSONObject data = IhrToBjErpConverter.toLeavingParams(erp);
+        log.debug("离职同步: staffNo={}, staffName={}, erpId={}, params={}", staffNo, staffName, erp.getId(), data);
         BjErpApiClient.CallRecord record = bjErpApiClient.call(buildTransactions("ObjectModify", data));
-        log.info("离职同步成功: staffNo={}, staffName={}, erpId={}", detail.getStaffNo(), detail.getStaffName(), erpId);
-        return new SyncResult(erpId, record.getRequestBody(), record.getResponseBody());
+        log.info("离职同步成功: staffNo={}, staffName={}, erpId={}", staffNo, staffName, erp.getId());
+        return new SyncResult(erp.getId(), record.getRequestBody(), record.getResponseBody());
     }
 
     /**
@@ -383,17 +431,46 @@ public class ErpEmployeeSyncTask {
     // ==================== 内部数据载体 ====================
 
     /**
-     * 同步成功结果：持有 erpObjectId + 完整请求体/响应体（用于日志落库）
+     * 异常信息兜底：getMessage() 可能为 null（如 MyBatis 包装异常）。
+     * 单人同步把 null 返回给 Controller 会被当成"同步成功"（状态却落了失败），必须给非空文案
+     */
+    private static String errMsgOf(Exception e) {
+        return e.getMessage() != null && !e.getMessage().isEmpty()
+                ? e.getMessage() : "同步异常: " + e.getClass().getName();
+    }
+
+    /**
+     * 同步结果：持有 erpObjectId + 完整请求体/响应体（用于日志落库）
+     * <p>
+     * skipped=true 表示未调用ERP即结束（数据前提不满足），调用方按"已跳过"落状态与日志
      */
     private static class SyncResult {
         final Long erpObjectId;
         final String requestBody;
         final String responseBody;
+        final boolean skipped;
+        final String skipReason;
 
         SyncResult(Long erpObjectId, String requestBody, String responseBody) {
+            this(erpObjectId, requestBody, responseBody, false, null);
+        }
+
+        private SyncResult(Long erpObjectId, String requestBody, String responseBody,
+                            boolean skipped, String skipReason) {
             this.erpObjectId = erpObjectId;
             this.requestBody = requestBody;
             this.responseBody = responseBody;
+            this.skipped = skipped;
+            this.skipReason = skipReason;
+        }
+
+        static SyncResult skipped(String reason) {
+            return new SyncResult(null, null, null, true, reason);
+        }
+
+        /** ERP 已是目标状态：记成功但不调接口，请求体位置写明原因（日志详情页可读） */
+        static SyncResult unchanged(Long erpObjectId, String note) {
+            return new SyncResult(erpObjectId, note, null, false, null);
         }
     }
 

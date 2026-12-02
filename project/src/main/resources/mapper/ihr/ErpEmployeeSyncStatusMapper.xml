@@ -174,6 +174,15 @@
 
     <!-- ==================== 离职 Tab ==================== -->
 
+    <!-- 过期重置：同步时间早于离职日期才算未同步（离职日被改过/复职后再离职需重做），口径同企微离职管理页 -->
+    <sql id="leavingEffectiveSyncStatus">
+        CASE
+            WHEN es.sync_time IS NULL THEN ISNULL(es.sync_status, 0)
+            WHEN CONVERT(DATE, es.sync_time) &lt; CONVERT(DATE, ei.leave_date) THEN 0
+            ELSE es.sync_status
+        END
+    </sql>
+
     <sql id="leavingJoin">
         FROM employee_information ei
         LEFT JOIN erp_employee_sync_status es ON ei.id = es.employee_id AND es.sync_type = 'LEAVING'
@@ -196,7 +205,7 @@
                 AND ei.staff_no LIKE '%' + #{staffNo} + '%'
             </if>
             <if test="syncStatus != null">
-                AND ISNULL(es.sync_status, 0) = #{syncStatus}
+                AND <include refid="leavingEffectiveSyncStatus"/> = #{syncStatus}
             </if>
             <if test="excludedStaffNos != null and excludedStaffNos.size() > 0">
                 AND ei.staff_no NOT IN
@@ -217,7 +226,7 @@
             ei.position_name AS positionName,
             CONVERT(VARCHAR(10), ei.leave_date, 120) AS dateLabel,
             ei.staff_status AS staffStatus,
-            ISNULL(es.sync_status, 0) AS syncStatus,
+            <include refid="leavingEffectiveSyncStatus"/> AS syncStatus,
             es.sync_time AS syncTime,
             es.error_message AS errorMessage
         <include refid="leavingJoin" />
@@ -307,7 +316,8 @@
         AND ei.department_id IN (SELECT department_id FROM dept_tree)
     </select>
 
-    <!-- 待同步的离职人员：终端店铺部门 -->
+    <!-- 待同步的离职人员：终端店铺部门树；按状态捞不设日期窗口（IHR 补录离职常晚于官方离职日，窗口会永久漏人），
+         口径与离职页签 leavingEffectiveSyncStatus 一致 -->
     <select id="selectPendingLeavings" resultType="com.bcsport.admin.vo.ErpEmployeeVO">
         WITH dept_tree AS (
             SELECT CAST(department_id AS NVARCHAR(50)) AS department_id
@@ -323,7 +333,7 @@
         FROM employee_information ei
         LEFT JOIN erp_employee_sync_status es ON ei.id = es.employee_id AND es.sync_type = 'LEAVING'
         WHERE ei.leave_date IS NOT NULL
-        AND ISNULL(es.sync_status, 0) IN (0, 2)
+        AND (<include refid="leavingEffectiveSyncStatus"/>) IN (0, 2)
         AND ei.department_id IN (SELECT department_id FROM dept_tree)
     </select>
 

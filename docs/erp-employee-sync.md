@@ -13,13 +13,13 @@
 |---|---|---|---|---|
 | 入职 | `ONBOARDING` | `ObjectCreate` | 新增员工到 ERP | ✅ |
 | 变更 | `UPDATE` | `ObjectModify` | REST v3：按工号查现值得记录 ID，`id`+`partial_update=true` 只更新差异字段 | ✅ |
-| 离职 | `LEAVING` | `ObjectModify` | 同变更，参数带离职状态 | ⚠️ 已注释（后期改库） |
+| 离职 | `LEAVING` | `ObjectModify` | 走变动同一接口：必填入参回显 ERP 现值，只改 在职状况=离职(D) + 营业员=N | ✅ 2026-12-01 启用 |
 
 ```
 syncAll()  [synchronized + volatile 防重入]
-├─ ① selectPendingOnboardings() → 逐个 syncOne("ONBOARDING")
-├─ ② selectPendingUpdates()     → 逐个 syncOne("UPDATE")
-└─ ③ selectPendingLeavings()    → ⚠️ 已注释，未启用（ERP离职接口暂未提供，后期改库）
+├─ ① selectPendingOnboardings() → 逐个 syncOne("ONBOARDING")   限昨天+今天
+├─ ② selectPendingUpdates()     → 逐个 syncOne("UPDATE")       限昨天+今天
+└─ ③ selectPendingLeavings()    → 逐个 syncOne("LEAVING")      按状态捞，不限时间
 ```
 
 ---
@@ -28,18 +28,18 @@ syncAll()  [synchronized + volatile 防重入]
 
 | 维度 | 企微同步 | ERP同步 |
 |---|---|---|
-| 待同步人员来源 | 按日期窗口（昨天+今天 / 3天） | **查有效状态 ∈ {未同步(0), 失败(2)} 的全部人员**（不限时间） |
+| 待同步人员来源 | 按日期窗口（昨天+今天 / 3天） | 入职/变更限**昨天+今天**；离职按有效状态捞、不限时间 |
 | 状态表 | 3 张独立表 | **1 张表** `erp_employee_sync_status`，用 `sync_type` 区分 |
 | 业务键 | 各类型不同列名 | `employee_id + sync_type` 联合 |
 | 部门过滤 | 无 | **只同步"终端店铺"部门树下的人员**（递归 CTE 查子部门） |
-| 离职 | 已实现 | 代码已写但被注释（后期直接改库） |
+| 离职 | 已实现 | 已实现（2026-12-01 启用，走变动同一接口） |
 | 重复处理缓解 | 无（已跳过会再被捞） | **天然缓解**（待同步不含 3 已跳过） |
 
 ---
 
 ## 待同步人员怎么来（核心机制）
 
-ERP 的待同步查询**不是按日期窗口**，而是查**有效同步状态 ∈ {未同步(0), 失败(2)}** 的全部终端店铺人员：
+ERP 的待同步查询按**有效同步状态 ∈ {未同步(0), 失败(2)}** 圈人；入职/变更另限 `sync_date` 在昨天+今天，离职不限时间：
 
 ### 入职 `selectPendingOnboardings`
 ```sql
@@ -65,14 +65,15 @@ WHERE effectiveStatus IN (0, 2)              -- 未同步 或 失败
   AND ei.department_id IN (终端店铺部门树)
 ```
 
-### 离职 `selectPendingLeavings`（已注释，未启用）
+### 离职 `selectPendingLeavings`
 ```sql
 FROM employee_information ei
 LEFT JOIN erp_employee_sync_status es ON ... AND es.sync_type = 'LEAVING'
 WHERE ei.leave_date IS NOT NULL
-  AND ISNULL(es.sync_status, 0) IN (0, 2)
+  AND effectiveStatus IN (0, 2)                -- 未同步 / 失败 / 同步时间早于离职日期
   AND ei.department_id IN (终端店铺部门树)
 ```
+> 不设日期窗口：IHR 人事常在官方离职日之后数天才补录离职，窗口会在数据到达前关闭导致永久漏人（企微离职同步 2026-10-13 同款教训）。
 
 > 🔑 三类都只同步**"终端店铺"部门树**下的人员（递归 CTE 查子部门），非终端店铺不进 ERP。
 
@@ -144,24 +145,45 @@ syncOne("UPDATE", employeeId, staffName, staffNo)
 
 ---
 
-## 离职同步 `LEAVING`（⚠️ 已注释未启用）
+## 离职同步 `LEAVING`（✅ 2026-12-01 启用）
 
-### 处理逻辑（代码已写，syncAll 中被注释）
+> **报文口径（用户拍板）**：走变动同一个接口 `ObjectModify`；接口必填入参**回显伯俊 ERP 现值**（不取 IHR——
+> 离职者的 IHR 部门名可能已漂移，回显 ERP 自己的值不会卡住离职）；只改两处：
+> **在职状况 `INCUMBENCY_STS`=离职（字典值 D）+ 营业员 `ISSALER`=N**。
+> 店长、离职日期等其余字段不传（`partial_update=true` 保护原值）——ERP 侧手工办离职从不填离职日期，全库无一人有 `END_DATE`。
+
+### 逐员工处理流程
 ```
-syncOne("LEAVING", employeeId, staffName, staffNo)
+syncOne / syncSingle("LEAVING", employeeId)
 ├─ 查 employee_information 详情
-│   └─ 查不到 → markSyncSkipped(3) ⭐ 受保护
+│   └─ 查不到 → markSyncSkipped(3) + 日志
 ├─ syncLeaving(detail):
-│   ├─ IhrToBjErpConverter.toLeavingParams(detail, erpId)
-│   │    字段: id=记录ID(定位), partial_update=true, INCUMBENCY_STS="离职", END_DATE=离职日期
-│   ├─ buildTransactions("ObjectModify", data)  → 表 14630 id 定位 + 改离职状态
-│   └─ bjErpApiClient.call(transactions)
-├─ 成功 → markSyncSuccess(1, erpObjectId) ✅
-├─ 报"已存在" → markSyncSkipped(3) ⭐ 受保护
-└─ 其他异常 → markSyncFailed(2, 错误信息)
+│   ├─ 在离职排除名单(类型2)? ──────────── → 已跳过(3)「在离职排除名单中」
+│   ├─ IHR 工号为空? ───────────────────── → 已跳过(3)「IHR工号为空」
+│   ├─ BjerpEmployeeMapper.selectBaseByStaffNo(工号) → ERP 现值(ID/姓名/经销商/店仓/手机/在职状况/营业员/作废)
+│   │    ├─ 查不到 ─────────────────────── → 已跳过(3)「伯俊ERP无此工号」(按失败会被每班无限重捞，故标跳过)
+│   │    ├─ 记录已作废(ISACTIVE≠Y) ──────── → 已跳过(3)「ERP员工记录已作废」
+│   │    └─ 已是 离职(D) 且 营业员=N ────── → 记成功(1)，**不调接口**（日志请求体位置写明"ERP当前已是离职且营业员=N, 与目标一致, 未调用接口"）
+│   ├─ IhrToBjErpConverter.toLeavingParams(erp)
+│   │    {table:14630, id:记录ID, partial_update:true,
+│   │     NAME/C_CUSTOMER_ID__NAME/C_STORE_ID__NAME/HANDSET: ERP现值(缺值不传),
+│   │     INCUMBENCY_STS:"离职", ISSALER:"N"}
+│   └─ buildTransactions("ObjectModify", data) → bjErpApiClient.call(transactions)
+├─ 成功 → markSyncSuccess(1, erpId) ✅
+└─ 异常 → markSyncFailed(2, 错误信息)
 ```
 
-> 离职暂未启用（ERP离职接口暂未提供），后期可能直接改库。手动单条 `syncSingle("LEAVING")` 会返回"ERP离职同步接口暂未提供"。
+### 启用时的事实依据（2026-12-01 只读核查伯俊正式库）
+- ⚠️ "在职状况"是伯俊**字段名**（`INCUMBENCY_STS`），不是"在职"的意思——它的取值是 在职 / 离职 / 退休 / 其他 / 待聘。面向用户的文案不要直接拿这个字段名拼句子。
+- 在职状况字典（限值组 398）：**I 在职 / D 离职 / R 退休 / E 其他 / T 待聘**；接口按显示名或值都能解析（入职一直发 `"在职"`，营业员一直发 `"Y"`）。
+- ERP 手工办离职的惯例：880 条离职记录里 861 条为「在职状况=离职 + 营业员=N + 店长=N + 未作废 + 无离职日期」。
+- 2026-07 起 ERP 侧手工离职基本停摆：近一年离职者中，2025-12~2026-06 已标离职 126 / 仍在职 15；2026-07~11 已标 21 / **仍在职 92**。
+- 店铺树待同步离职者 2803 人（2018 年起）：ERP 无此工号 2221 / 已是离职 455 / **仍是"在职" 127**（首轮启用后真实改动即这 127 人）。
+
+### 已知边界
+- 圈人仍限**离职时所属部门在终端店铺树**：调离店铺树后离职的人不在范围内（2026-12-01 核查此类 13 人在 ERP 仍为在职）。
+- 只改在职状况与营业员，**不碰店长 `ISSTOREMAN`**。
+- 复职（IHR 回到在职）后 ERP 的"离职"要靠变动同步的全字段覆盖改回；若复职只产生入职记录，入职同步报"已存在"只会标跳过，不会改回在职。
 
 ---
 
@@ -209,7 +231,7 @@ catch (Exception e):
 | `null` / `0` | 未同步 | 从未同步过 / 被过期重置（同步时间早于业务日期） |
 | `1` | 已同步 | ERP 创建/修改成功 |
 | `2` | 失败 | ERP 接口报错（非已存在） |
-| `3` | 已跳过 | 查不到员工详情 / 编号已存在 |
+| `3` | 已跳过 | 查不到员工详情 / 编号已存在；离职：ERP 无此工号、记录已作废、在离职排除名单、工号为空 |
 
 ### 过期重置逻辑（显示层 effectiveSyncStatus）
 
@@ -219,7 +241,7 @@ catch (Exception e):
 |---|---|---|
 | 入职 | `sync_time < enroll_in_date`（入职日期） | 同步早于入职日 → 未同步 |
 | 变更 | `sync_time < sync_date`（最近修改日） | 变动语义=有新修改需重做，故用推数日期 |
-| 离职 | 无（`ISNULL(sync_status, 0)`） | 未启用 |
+| 离职 | `sync_time < leave_date`（离职日期） | 离职日被改过 / 复职后再离职需重做 |
 
 > **历史问题**：入职此前误用 `sync_time < sync_date`（IHR 推数日期）作为基准。IHR 数据重推会刷新 `sync_date` 为今天，导致已同步记录被强制重置成未同步 → 重新进入待同步队列 → 重跑 ObjectModify。现已改回业务日期 `enroll_in_date`。
 
@@ -250,16 +272,16 @@ public void markSyncSkipped(String syncType, String employeeId, String staffName
 | 维度 | 入职 ONBOARDING | 变更 UPDATE | 离职 LEAVING |
 |---|---|---|---|
 | 数据源 | `employee_additions` | `employee_modifications` | `employee_information` |
-| 伯俊命令 | `ObjectCreate`（新增，NO=工号） | `ObjectModify`（id 定位 + partial_update 差异更新） | `ObjectModify`（id 定位 + 改离职状态） |
+| 伯俊命令 | `ObjectCreate`（新增，NO=工号） | `ObjectModify`（id 定位 + partial_update 差异更新） | `ObjectModify`（变动同一接口，id 定位 + partial_update） |
 | 参数转换 | `IhrToBjErpConverter.toCreateParams` | `IhrToBjErpConverter.toModifyParams` | `IhrToBjErpConverter.toLeavingParams` |
-| 过期基准 | `enroll_in_date`（入职日期） | `sync_date`（最近修改日） | 无 |
-| 额外过滤 | 排除已离职 `staff_status != 'LEAVED'` | 去重（同日已入职不重复处理） | — |
-| 经销商 | `"边城体育"`（固定） | `"边城体育"`（固定） | 无 |
-| 店仓 `C_STORE_ID__NAME` | IHR 部门名（实时） | IHR 部门名（实时） | 无 |
-| 营业员 `ISSALER` | `"Y"` | `"Y"` | 无 |
-| 部门 `C_DEPARTMENT_ID__NAME` | ❌ 不传（伯俊表空） | ❌ 不传（伯俊表空） | 无 |
+| 过期基准 | `enroll_in_date`（入职日期） | `sync_date`（最近修改日） | `leave_date`（离职日期） |
+| 额外过滤 | 排除已离职 `staff_status != 'LEAVED'` | 去重（同日已入职不重复处理） | 在离职排除名单 / ERP 无此工号 / 记录已作废 → 已跳过 |
+| 经销商 | `"边城体育"`（固定） | `"边城体育"`（固定） | ERP 现值（回显） |
+| 店仓 `C_STORE_ID__NAME` | IHR 部门名（实时） | IHR 部门名（实时） | ERP 现值（回显） |
+| 营业员 `ISSALER` | `"Y"` | `"Y"` | `"N"` |
+| 部门 `C_DEPARTMENT_ID__NAME` | ❌ 不传（伯俊表空） | ❌ 不传（伯俊表空） | ❌ 不传 |
 | 会报"已存在" | ✅ 会（编号重复） | ❌ Modify 不会；降级创建时可能（撞上已有编号） | ❌ 不会 |
-| 启用状态 | ✅ 启用 | ✅ 启用 | ⚠️ 已注释（后期改库） |
+| 启用状态 | ✅ 启用 | ✅ 启用 | ✅ 启用（2026-12-01） |
 
 ---
 
@@ -268,6 +290,7 @@ public void markSyncSkipped(String syncType, String employeeId, String staffName
 | 类型 | 文件 |
 |---|---|
 | 任务 | `task/erp/ErpEmployeeSyncTask.java` |
+| ERP 员工现值查询 | `erpmapper/BjerpEmployeeMapper.java`（工号 → ERP 记录 ID + 必填入参回显值，`vo/ErpEmployeeBaseVO`） |
 | Service | `service/impl/ErpEmployeeSyncServiceImpl.java` |
 | Mapper 接口 | `ihrmapper/ErpEmployeeSyncStatusMapper.java` |
 | Mapper XML | `mapper/ihr/ErpEmployeeSyncStatusMapper.xml` |

@@ -1,5 +1,6 @@
 package com.bcsport.admin.erpmapper;
 
+import com.bcsport.admin.vo.ErpEmployeeBaseVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -24,4 +25,12 @@ public interface BjerpEmployeeMapper {
      * 0=该店名在ERP不存在（IHR部门名与ERP店名漂移，需人工核正）
      */
     int countActiveStoreByName(@Param("storeName") String storeName);
+
+    /**
+     * 按工号取员工现值（离职同步用）：定位 ID + 变动接口必填入参的回显值 + 在职状况/营业员/作废现值。
+     * 经销商、店仓按 ID 关联取名称，报文里的 __NAME 回显 ERP 自己的名称必然精确存在。
+     *
+     * @return null=ERP无此工号
+     */
+    ErpEmployeeBaseVO selectBaseByStaffNo(@Param("staffNo") String staffNo);
 }

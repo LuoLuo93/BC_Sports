@@ -316,8 +316,12 @@
         AND ei.department_id IN (SELECT department_id FROM dept_tree)
     </select>
 
-    <!-- 待同步的离职人员：终端店铺部门树；按状态捞不设日期窗口（IHR 补录离职常晚于官方离职日，窗口会永久漏人），
-         口径与离职页签 leavingEffectiveSyncStatus 一致 -->
+    <!-- 待同步的离职人员：终端店铺部门树。
+         一周窗口(2026-12-02 用户拍板)：从未尝试过的人只圈 leave_date 近7天内，避免每班全量扫描历史积压；
+         失败(2)重试、过期(同步时间早于离职日期)重做不受窗口限制——已尝试过的人必须自愈到底，
+         否则窗口外的失败者会被卡死永不重试。
+         代价：补录离职晚于官方离职日超过7天的人不会被批量自动捞到(与企微离职同步的全量口径不同，
+         用户权衡后的选择)，靠页面单人"同步ERP"按钮或临时放宽窗口兜底。 -->
     <select id="selectPendingLeavings" resultType="com.bcsport.admin.vo.ErpEmployeeVO">
         WITH dept_tree AS (
             SELECT CAST(department_id AS NVARCHAR(50)) AS department_id
@@ -333,6 +337,11 @@
         FROM employee_information ei
         LEFT JOIN erp_employee_sync_status es ON ei.id = es.employee_id AND es.sync_type = 'LEAVING'
         WHERE ei.leave_date IS NOT NULL
+        AND (
+            ei.leave_date &gt;= DATEADD(DAY, -7, CONVERT(DATE, GETDATE()))
+            OR es.sync_status = 2
+            OR (es.sync_time IS NOT NULL AND CONVERT(DATE, es.sync_time) &lt; CONVERT(DATE, ei.leave_date))
+        )
         AND (<include refid="leavingEffectiveSyncStatus"/>) IN (0, 2)
         AND ei.department_id IN (SELECT department_id FROM dept_tree)
     </select>

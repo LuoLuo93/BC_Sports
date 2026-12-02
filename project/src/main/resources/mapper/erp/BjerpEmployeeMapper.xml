@@ -18,13 +18,16 @@
           AND ISACTIVE = 'Y'
     </select>
 
-    <!-- 离职同步用：按工号取员工现值（定位 ID + 变动接口必填入参回显 + 在职状况/营业员/作废现值） -->
+    <!-- 离职同步用：按工号取员工现值（定位 ID + 变动接口必填入参回显 + 在职状况/营业员/作废现值）。
+         店仓名只在店仓档案有效(ISACTIVE=Y)时回显——员工挂的是作废店仓时，回填该店仓名会被 ERP 以
+         "店仓档案不存在或不可用"整单拒绝(2026-12-02 批量 24 人实测)；此时不发店仓字段，
+         partial_update=true 保护原值，离职只改在职状况+营业员。 -->
     <select id="selectBaseByStaffNo" resultType="com.bcsport.admin.vo.ErpEmployeeBaseVO">
         SELECT e.ID AS id,
                TRIM(e.NO) AS empNo,
                e.NAME AS name,
                c.NAME AS customerName,
-               s.NAME AS storeName,
+               CASE WHEN s.ISACTIVE = 'Y' THEN s.NAME END AS storeName,
                e.HANDSET AS handset,
                TRIM(e.INCUMBENCY_STS) AS incumbencySts,
                TRIM(e.ISSALER) AS issaler,

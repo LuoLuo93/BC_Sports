@@ -13,13 +13,13 @@
 |---|---|---|---|---|
 | 入职 | `ONBOARDING` | `ObjectCreate` | 新增员工到 ERP | ✅ |
 | 变更 | `UPDATE` | `ObjectModify` | REST v3：按工号查现值得记录 ID，`id`+`partial_update=true` 只更新差异字段 | ✅ |
-| 离职 | `LEAVING` | `ObjectModify` | 走变动同一接口：必填入参回显 ERP 现值，只改 在职状况=离职(D) + 营业员=N | ✅ 2026-12-01 启用 |
+| 离职 | `LEAVING` | `ObjectModify` | 走变动同一接口：必填入参回显 ERP 现值（店仓仅有效时回显），只改 在职状况=离职(D) + 营业员=N | ✅ 2026-12-02 启用 |
 
 ```
 syncAll()  [synchronized + volatile 防重入]
 ├─ ① selectPendingOnboardings() → 逐个 syncOne("ONBOARDING")   限昨天+今天
 ├─ ② selectPendingUpdates()     → 逐个 syncOne("UPDATE")       限昨天+今天
-└─ ③ selectPendingLeavings()    → 逐个 syncOne("LEAVING")      按状态捞，不限时间
+└─ ③ selectPendingLeavings()    → 逐个 syncOne("LEAVING")      一周窗口(首触)+失败/过期不限时
 ```
 
 ---
@@ -39,7 +39,7 @@ syncAll()  [synchronized + volatile 防重入]
 
 ## 待同步人员怎么来（核心机制）
 
-ERP 的待同步查询按**有效同步状态 ∈ {未同步(0), 失败(2)}** 圈人；入职/变更另限 `sync_date` 在昨天+今天，离职不限时间：
+ERP 的待同步查询按**有效同步状态 ∈ {未同步(0), 失败(2)}** 圈人；入职/变更限 `sync_date` 在昨天+今天；离职限一周窗口（首触）+ 失败/过期不限时：
 
 ### 入职 `selectPendingOnboardings`
 ```sql
@@ -70,10 +70,13 @@ WHERE effectiveStatus IN (0, 2)              -- 未同步 或 失败
 FROM employee_information ei
 LEFT JOIN erp_employee_sync_status es ON ... AND es.sync_type = 'LEAVING'
 WHERE ei.leave_date IS NOT NULL
-  AND effectiveStatus IN (0, 2)                -- 未同步 / 失败 / 同步时间早于离职日期
+  AND ( leave_date >= 近7天                      -- 一周窗口：只管首次触达
+        OR es.sync_status = 2                    -- 失败重试不限时
+        OR (sync_time < leave_date) )            -- 离职日被改过的重做不限时
+  AND effectiveStatus IN (0, 2)                  -- 未同步 / 失败 / 同步时间早于离职日期
   AND ei.department_id IN (终端店铺部门树)
 ```
-> 不设日期窗口：IHR 人事常在官方离职日之后数天才补录离职，窗口会在数据到达前关闭导致永久漏人（企微离职同步 2026-10-13 同款教训）。
+> 窗口口径（2026-12-02 用户拍板）：从未处理过的离职者只圈近 7 天，避免全量扫描历史积压；失败重试与离职日期被改后的重做**不受窗口限制**——已尝试过的人必须自愈到底。代价：补录离职晚于官方离职日超过 7 天的人不会被批量自动捞到（靠页面单人"同步ERP"按钮或临时放宽窗口兜底）。
 
 > 🔑 三类都只同步**"终端店铺"部门树**下的人员（递归 CTE 查子部门），非终端店铺不进 ERP。
 
@@ -151,6 +154,8 @@ syncOne("UPDATE", employeeId, staffName, staffNo)
 > 离职者的 IHR 部门名可能已漂移，回显 ERP 自己的值不会卡住离职）；只改两处：
 > **在职状况 `INCUMBENCY_STS`=离职（字典值 D）+ 营业员 `ISSALER`=N**。
 > 店长、离职日期等其余字段不传（`partial_update=true` 保护原值）——ERP 侧手工办离职从不填离职日期，全库无一人有 `END_DATE`。
+> **店仓回显规则**：店仓名只在 ERP 店仓档案有效（`ISACTIVE='Y'`）时才回显；员工挂在作废店仓上时**不发店仓字段**——
+> 2026-12-02 批量实测 24 人（作废店仓）回填店仓名被 ERP 以"店仓档案不存在或不可用"整单拒绝，不发则 partial_update 保护原值、离职照常生效。
 
 ### 逐员工处理流程
 ```

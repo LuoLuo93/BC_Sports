@@ -6,25 +6,6 @@
       <img class="brand-image" src="/index.avif" alt="Outdoor" @load="brandLoaded = true" />
       <div class="brand-overlay"></div>
 
-      <!-- Noise texture -->
-      <div class="noise-layer"></div>
-
-      <!-- Mesh gradient orbs -->
-      <div class="mesh-orb orb-1"></div>
-      <div class="mesh-orb orb-2"></div>
-      <div class="mesh-orb orb-3"></div>
-
-      <!-- Light beams -->
-      <div class="light-beams">
-        <div class="beam beam-1"></div>
-        <div class="beam beam-2"></div>
-      </div>
-
-      <!-- Floating particles -->
-      <div class="particles">
-          <span v-for="(style, i) in particleStyles" :key="i" class="particle" :class="'p-' + (i % 3)" :style="style"></span>
-      </div>
-
       <!-- Mountain silhouette with glow -->
       <div class="mountain-glow"></div>
       <svg class="mountain-silhouette" viewBox="0 0 1440 220" preserveAspectRatio="none">
@@ -62,11 +43,6 @@
 
     <!-- Right: Form -->
     <div class="form-side">
-      <!-- Animated gradient blobs -->
-      <div class="blob blob-1"></div>
-      <div class="blob blob-2"></div>
-      <div class="blob blob-3"></div>
-
       <!-- Dot grid pattern -->
       <div class="dot-grid"></div>
 
@@ -91,7 +67,7 @@
           <div class="bc-form-group">
             <label class="bc-label" for="username">
               <el-icon><User /></el-icon>
-              IDENTITY / 通行证
+              账号
             </label>
             <el-input
               id="username"
@@ -107,7 +83,7 @@
           <div class="bc-form-group">
             <label class="bc-label" for="password">
               <el-icon><Key /></el-icon>
-              SECURITY / 校验码
+              密码
             </label>
             <el-input
               id="password"
@@ -119,6 +95,7 @@
               show-password
               autocomplete="current-password"
               @keyup="checkCapsLock"
+              @keyup.enter="captchaEnabled ? captchaInput?.focus() : null"
             />
             <transition name="alert-fade">
               <div v-if="capsLockOn" class="caps-lock-tip">
@@ -130,12 +107,13 @@
 
           <div v-if="captchaEnabled" class="bc-form-group">
             <label class="bc-label" for="captcha">
-              <el-icon><Key /></el-icon>
-              CAPTCHA / 验证码
+              <el-icon><Picture /></el-icon>
+              验证码
             </label>
             <div class="captcha-row">
             <el-input
               id="captcha"
+              ref="captchaInput"
               v-model="form.captchaCode"
               placeholder="请输入验证码"
               size="large"
@@ -150,7 +128,7 @@
           <div class="options-bar">
             <!-- TODO: 信任此设备功能暂时关闭（Redis 连接问题） -->
             <!-- <el-checkbox v-model="form.rememberMe">信任此设备</el-checkbox> -->
-            <a href="javascript:void(0)" class="form-link" @click="helpDialogVisible = true">授权遇到困难?</a>
+            <button type="button" class="form-link" @click="helpDialogVisible = true">授权遇到困难?</button>
           </div>
 
           <button
@@ -171,14 +149,14 @@
                 <svg class="spinner" viewBox="0 0 24 24" fill="none">
                   <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="31.4 31.4" />
                 </svg>
-                <span>正在验证专业凭据...</span>
+                <span>登录中...</span>
               </template>
             </span>
           </button>
         </el-form>
 
         <transition name="alert-fade">
-          <div v-if="errorMsg" class="error-alert">
+          <div v-if="errorMsg" class="error-alert" role="alert">
             <el-icon><WarningFilled /></el-icon>
             <span>{{ errorMsg }}</span>
           </div>
@@ -201,7 +179,7 @@
       <!-- 版本号 -->
       <div class="version-info">v1.0.0</div>
 
-      <div class="brand-footer">
+      <div class="brand-footer" aria-hidden="true">
         <div class="badge-item">
           <el-icon :size="20"><Orange /></el-icon>
           <span>Hiking / 徒步</span>
@@ -229,7 +207,7 @@ import { useTabStore } from '@/stores/tab'
 import { getPublicConfig } from '@/api/config'
 import { getCaptcha } from '@/api/auth'
 import { applyPublicConfig } from '@/utils/appConfig'
-import { User, Key, Location, WarningFilled, Orange, Coffee, IceCreamRound, Refresh } from '@element-plus/icons-vue'
+import { User, Key, Location, WarningFilled, Orange, Coffee, IceCreamRound, Refresh, Picture } from '@element-plus/icons-vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -238,6 +216,7 @@ const tabStore = useTabStore()
 
 const formRef = ref(null)
 const passwordInput = ref(null)
+const captchaInput = ref(null)
 const loading = ref(false)
 const errorMsg = ref('')
 const capsLockOn = ref(false)
@@ -246,7 +225,6 @@ const systemName = ref('BC体育数据管理系统')
 const captchaEnabled = ref(false)
 const captchaKey = ref('')
 const captchaImage = ref('')
-const particleStyles = ref([])
 const brandLoaded = ref(false)
 
 const form = ref({
@@ -265,7 +243,6 @@ onMounted(async () => {
   if (route.query.kicked === '1') {
     errorMsg.value = '您的账号已在其他设备登录，请重新登录'
   }
-  particleStyles.value = generateParticles()
   try {
     const res = await getPublicConfig()
     if (res.code === 200 && res.data) {
@@ -288,22 +265,6 @@ function checkCapsLock(e) {
   if (e.getModifierState) {
     capsLockOn.value = e.getModifierState('CapsLock')
   }
-}
-
-function generateParticles() {
-  const styles = []
-  for (let i = 0; i < 20; i++) {
-    const size = 2 + Math.random() * 4
-    styles.push({
-      width: size + 'px',
-      height: size + 'px',
-      left: (3 + Math.random() * 94) + '%',
-      top: (3 + Math.random() * 70) + '%',
-      animationDelay: (i * 0.8) + 's',
-      animationDuration: (8 + Math.random() * 12) + 's'
-    })
-  }
-  return styles
 }
 
 async function loadCaptcha() {
@@ -374,6 +335,7 @@ async function handleLogin() {
 .login-layout {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: #ffffff;
   font-family: 'Inter', 'Outfit', sans-serif;
@@ -415,136 +377,6 @@ async function handleLogin() {
     linear-gradient(180deg, rgba(0,0,0,0.05) 0%, rgba(5,70,50,0.2) 35%, rgba(0,0,0,0.6) 100%),
     linear-gradient(135deg, rgba(5,80,55,0.4) 0%, rgba(15,60,120,0.15) 50%, rgba(80,40,150,0.08) 100%);
   z-index: 1;
-}
-
-/* --- Noise texture --- */
-.noise-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  opacity: 0.035;
-  pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 200px;
-}
-
-/* --- Mesh gradient orbs --- */
-.mesh-orb {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 3;
-  mix-blend-mode: screen;
-}
-
-.orb-1 {
-  width: 500px;
-  height: 500px;
-  top: -15%;
-  left: -10%;
-  background: radial-gradient(circle, rgba(16,185,129,0.2) 0%, transparent 70%);
-  animation: orb-float 18s ease-in-out infinite alternate;
-}
-
-.orb-2 {
-  width: 400px;
-  height: 400px;
-  bottom: 10%;
-  right: -5%;
-  background: radial-gradient(circle, rgba(59,130,246,0.15) 0%, transparent 70%);
-  animation: orb-float 22s ease-in-out infinite alternate-reverse;
-}
-
-.orb-3 {
-  width: 300px;
-  height: 300px;
-  top: 40%;
-  left: 50%;
-  background: radial-gradient(circle, rgba(139,92,246,0.1) 0%, transparent 70%);
-  animation: orb-float 15s ease-in-out infinite alternate;
-  animation-delay: -5s;
-}
-
-@keyframes orb-float {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(30px, -20px) scale(1.1); }
-  100% { transform: translate(-20px, 15px) scale(0.95); }
-}
-
-/* --- Light beams --- */
-.light-beams {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.beam {
-  position: absolute;
-  width: 2px;
-  background: linear-gradient(180deg, transparent, rgba(255,255,255,0.04), transparent);
-  transform-origin: top center;
-}
-
-.beam-1 {
-  height: 120%;
-  top: -10%;
-  left: 30%;
-  transform: rotate(-15deg);
-  animation: beam-sway 12s ease-in-out infinite alternate;
-}
-
-.beam-2 {
-  height: 100%;
-  top: 0;
-  left: 65%;
-  transform: rotate(10deg);
-  animation: beam-sway 16s ease-in-out infinite alternate-reverse;
-}
-
-@keyframes beam-sway {
-  0% { transform: rotate(-15deg) scaleY(1); opacity: 0.3; }
-  50% { transform: rotate(-10deg) scaleY(1.05); opacity: 0.6; }
-  100% { transform: rotate(-20deg) scaleY(0.95); opacity: 0.3; }
-}
-
-/* --- Floating Particles --- */
-.particles {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.particle {
-  position: absolute;
-  border-radius: 50%;
-  opacity: 0;
-  animation: particle-drift linear infinite;
-}
-
-.p-0 {
-  background: rgba(16,185,129,0.5);
-  box-shadow: 0 0 6px rgba(16,185,129,0.3);
-}
-
-.p-1 {
-  background: rgba(59,130,246,0.4);
-  box-shadow: 0 0 6px rgba(59,130,246,0.2);
-}
-
-.p-2 {
-  background: rgba(255,255,255,0.3);
-  box-shadow: 0 0 4px rgba(255,255,255,0.15);
-}
-
-@keyframes particle-drift {
-  0%   { opacity: 0; transform: translateY(0) scale(0.5); }
-  15%  { opacity: 0.8; transform: scale(1); }
-  85%  { opacity: 0.3; }
-  100% { opacity: 0; transform: translateY(-200px) scale(0.3); }
 }
 
 /* --- Mountain glow --- */
@@ -618,7 +450,7 @@ async function handleLogin() {
 .brand-text h2 {
   font-family: 'Outfit', sans-serif;
   font-weight: 900;
-  font-size: 3.75rem;
+  font-size: clamp(2.25rem, 4vw, 3.75rem);
   line-height: 1;
   margin-bottom: 20px;
   text-transform: uppercase;
@@ -710,7 +542,8 @@ async function handleLogin() {
   align-items: center;
   padding: 48px 48px;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /* --- Dot Grid --- */
@@ -722,50 +555,6 @@ async function handleLogin() {
   opacity: 0.5;
   z-index: 0;
   pointer-events: none;
-}
-
-/* --- Gradient Blobs --- */
-.blob {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(120px);
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0.45;
-}
-
-.blob-1 {
-  width: 450px;
-  height: 450px;
-  background: rgba(29,78,216,0.07);
-  top: -150px;
-  right: -120px;
-  animation: blob-drift 20s ease-in-out infinite alternate;
-}
-
-.blob-2 {
-  width: 350px;
-  height: 350px;
-  background: rgba(124,58,237,0.05);
-  bottom: 20px;
-  left: -100px;
-  animation: blob-drift 24s ease-in-out infinite alternate-reverse;
-}
-
-.blob-3 {
-  width: 250px;
-  height: 250px;
-  background: rgba(16,185,129,0.04);
-  top: 40%;
-  right: 5%;
-  animation: blob-drift 16s ease-in-out infinite alternate;
-}
-
-@keyframes blob-drift {
-  0%   { transform: translate(0, 0) scale(1); }
-  33%  { transform: translate(25px, -20px) scale(1.08); }
-  66%  { transform: translate(-15px, 15px) scale(0.94); }
-  100% { transform: translate(10px, -10px) scale(1.02); }
 }
 
 /* --- Form Wrapper --- */
@@ -1018,6 +807,12 @@ async function handleLogin() {
 }
 
 .form-link {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
   color: #3b82f6;
   text-decoration: none;
   font-weight: 600;
@@ -1069,7 +864,11 @@ async function handleLogin() {
   inset: 0;
   background: linear-gradient(135deg, #0f172a 0%, #1e40af 40%, #3b82f6 70%, #6366f1 100%);
   background-size: 300% 300%;
-  animation: gradient-shift 8s ease infinite;
+  transition: background-position 0.8s ease;
+}
+
+.btn-adventure:hover .btn-bg {
+  background-position: 100% 50%;
 }
 
 @keyframes gradient-shift {
@@ -1269,8 +1068,7 @@ async function handleLogin() {
 
 @media (max-width: 768px) {
   /* 极简白底,砍掉所有装饰 */
-  .dot-grid,
-  .blob { display: none; }
+  .dot-grid { display: none; }
   .form-side {
     padding: 0;
     background: #fff;
@@ -1410,7 +1208,16 @@ async function handleLogin() {
   right: 24px;
   font-size: 0.75rem;
   color: #94a3b8;
-  opacity: 0.4;
+  opacity: 0.7;
   z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-layout *,
+  .login-layout *::before,
+  .login-layout *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 </style>

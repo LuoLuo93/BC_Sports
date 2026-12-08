@@ -61,4 +61,7 @@ public interface VxCustomerlistdetailsFollowInfoMapper {
     long selectCustomerCountByUserid(@Param("userid") String userid,
                                      @Param("name") String name);
 
+    /** 会员增长:近12个月按首次添加时间聚合的新增客户数(销售总览大屏) */
+    java.util.List<com.bcsport.admin.vo.MemberMonthRowVO> selectMonthlyNewMembers();
+
 }

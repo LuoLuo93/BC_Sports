@@ -93,4 +93,25 @@
         </if>
     </select>
 
+    <!-- 会员增长(销售总览大屏):按客户首次添加时间聚合近12个月新增客户数。
+         follow_info一人可能多条(删除重加/转接),取每人MIN(createtime)即首次添加;
+         createtime是varchar且有历史秒级时间戳格式(与页内防御转换同款CASE),旧串先转日期再聚合;
+         时间为企微真实添加时间而非同步时间,凌晨全量同步后数据每天更新 -->
+    <select id="selectMonthlyNewMembers" resultType="com.bcsport.admin.vo.MemberMonthRowVO">
+        SELECT CONVERT(varchar(7), t.FIRST_ADD, 120) AS "month",
+               COUNT(*)                              AS "cnt"
+        FROM (
+            SELECT MIN(CASE WHEN ISNUMERIC(createtime) = 1 AND LEN(createtime) = 10
+                            THEN DATEADD(SECOND, CAST(createtime AS BIGINT), '1970-01-01')
+                            ELSE TRY_CONVERT(DATETIME, createtime, 120)
+                       END) AS FIRST_ADD
+            FROM VX_CustomerListDetails_follow_info
+            WHERE createtime IS NOT NULL
+            GROUP BY externalUserid
+        ) t
+        WHERE t.FIRST_ADD &gt;= DATEADD(MONTH, -11, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))
+        GROUP BY CONVERT(varchar(7), t.FIRST_ADD, 120)
+        ORDER BY 1
+    </select>
+
 </mapper>

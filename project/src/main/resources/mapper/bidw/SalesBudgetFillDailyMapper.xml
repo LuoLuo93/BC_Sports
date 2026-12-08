@@ -46,4 +46,12 @@
                     source.business_type, source.business_property, source.sales_type)
     </insert>
 
+    <!-- 本月预算合计(销售总览大屏-目标达成):本月1日起至月末,店x品牌x日全量求和 -->
+    <select id="selectMonthTarget" resultType="java.math.BigDecimal">
+        SELECT NVL(SUM(BUDGET_AMOUNT), 0)
+          FROM ODS_SALES_BUDGET_FILL_DAILY
+         WHERE BUDGET_DTM &gt;= TRUNC(SYSDATE, 'MM')
+           AND BUDGET_DTM &lt; ADD_MONTHS(TRUNC(SYSDATE, 'MM'), 1)
+    </select>
+
 </mapper>

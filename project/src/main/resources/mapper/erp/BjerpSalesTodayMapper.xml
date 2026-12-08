@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.bcsport.admin.erpmapper.BjerpSalesTodayMapper">
+
+    <!-- 当日零售+销售出库-销售退货，按单汇总。关联与过滤条件沿用业务确认的口径；金额取成交金额。只读。 -->
+    <select id="selectTodayBills" resultType="com.bcsport.admin.vo.TodayBillVO">
+        SELECT SRC                        AS "src",
+               BILL_ID                    AS "billId",
+               MAX(BILL_TIME)             AS "billTime",
+               MAX(STORE_CODE)            AS "storeCode",
+               MAX(STORE_NAME)            AS "storeName",
+               MAX(PRODUCT_NAME)          AS "productName",
+               COUNT(*)                   AS "itemCount",
+               NVL(SUM(AMOUNT), 0)        AS "amount"
+        FROM (
+            SELECT 'RETAIL' AS SRC, RETAIL.ID AS BILL_ID, RETAIL.STATUSTIME AS BILL_TIME,
+                   STORE.CODE AS STORE_CODE, STORE.NAME AS STORE_NAME, PRODUCT.VALUE AS PRODUCT_NAME,
+                   RETAILITEM.TOT_AMT_ACTUAL AS AMOUNT
+              FROM M_RETAIL RETAIL
+              LEFT JOIN C_STORE STORE ON RETAIL.C_STORE_ID = STORE.ID
+              LEFT JOIN M_RETAILITEM RETAILITEM ON RETAIL.ID = RETAILITEM.M_RETAIL_ID
+              LEFT JOIN M_PRODUCT PRODUCT ON RETAILITEM.M_PRODUCT_ID = PRODUCT.ID
+             WHERE RETAIL.BILLDATE = TO_NUMBER(TO_CHAR(SYSDATE, 'YYYYMMDD'))
+               AND RETAIL.STATUS = 2
+               AND RETAIL.REFNO IS NOT NULL
+            UNION ALL
+            SELECT 'SALE', SALE.ID, SALE.OUTTIME,
+                   STORE.CODE, STORE.NAME, PRODUCT.VALUE,
+                   SALEITEM.TOT_AMTOUT_ACTUAL
+              FROM M_SALE SALE
+              LEFT JOIN C_STORE STORE ON SALE.C_DEST_ID = STORE.ID
+              LEFT JOIN M_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_SALE_ID
+              LEFT JOIN M_PRODUCT PRODUCT ON SALEITEM.M_PRODUCT_ID = PRODUCT.ID
+             WHERE TRUNC(SALE.OUTTIME) = TRUNC(SYSDATE)
+               AND SALE.OUT_STATUS = 2
+            UNION ALL
+            SELECT 'RETURN', SALE.ID, SALE.INTIME,
+                   STORE.CODE, STORE.NAME, PRODUCT.VALUE,
+                   SALEITEM.TOT_AMTIN_ACTUAL * -1
+              FROM M_RET_SALE SALE
+              LEFT JOIN C_STORE STORE ON SALE.C_ORIG_ID = STORE.ID
+              LEFT JOIN M_RET_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_RET_SALE_ID
+              LEFT JOIN M_PRODUCT PRODUCT ON SALEITEM.M_PRODUCT_ID = PRODUCT.ID
+             WHERE TRUNC(SALE.INTIME) = TRUNC(SYSDATE)
+               AND SALE.IN_STATUS = 2
+        )
+        GROUP BY SRC, BILL_ID
+    </select>
+
+    <!-- 近30日按天聚合(销售额+订单数,退货单只计金额不计单数)。窗口条件与当日口径一致,只联主表x明细不联商品/店仓,轻查询 -->
+    <select id="selectDailyTrend" resultType="com.bcsport.admin.vo.DailySalesRowVO">
+        SELECT SRC                     AS "src",
+               DAY                     AS "day",
+               COUNT(DISTINCT BILL_ID) AS "orders",
+               NVL(SUM(AMOUNT), 0)     AS "amount"
+        FROM (
+            SELECT 'RETAIL' AS SRC, RETAIL.BILLDATE AS DAY, RETAIL.ID AS BILL_ID, RETAILITEM.TOT_AMT_ACTUAL AS AMOUNT
+              FROM M_RETAIL RETAIL
+              LEFT JOIN M_RETAILITEM RETAILITEM ON RETAIL.ID = RETAILITEM.M_RETAIL_ID
+             WHERE RETAIL.BILLDATE >= TO_NUMBER(TO_CHAR(TRUNC(SYSDATE) - 29, 'YYYYMMDD'))
+               AND RETAIL.BILLDATE &lt;= TO_NUMBER(TO_CHAR(SYSDATE, 'YYYYMMDD'))
+               AND RETAIL.STATUS = 2
+               AND RETAIL.REFNO IS NOT NULL
+            UNION ALL
+            SELECT 'SALE', TO_NUMBER(TO_CHAR(TRUNC(SALE.OUTTIME), 'YYYYMMDD')), SALE.ID, SALEITEM.TOT_AMTOUT_ACTUAL
+              FROM M_SALE SALE
+              LEFT JOIN M_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_SALE_ID
+             WHERE TRUNC(SALE.OUTTIME) >= TRUNC(SYSDATE) - 29
+               AND SALE.OUT_STATUS = 2
+            UNION ALL
+            SELECT 'RETURN', TO_NUMBER(TO_CHAR(TRUNC(SALE.INTIME), 'YYYYMMDD')), SALE.ID, SALEITEM.TOT_AMTIN_ACTUAL * -1
+              FROM M_RET_SALE SALE
+              LEFT JOIN M_RET_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_RET_SALE_ID
+             WHERE TRUNC(SALE.INTIME) >= TRUNC(SYSDATE) - 29
+               AND SALE.IN_STATUS = 2
+        )
+        GROUP BY SRC, DAY
+    </select>
+
+    <!-- 本月核心指标:本月1日至今(CUR)与上月1日至上月同日(PREV)两窗口,口径同上(成交金额,退货负冲抵,单数不含退货) -->
+    <select id="selectMonthSummary" resultType="com.bcsport.admin.vo.MonthSalesRowVO">
+        SELECT WIN                 AS "win",
+               COUNT(DISTINCT BILL_ID) AS "orders",
+               NVL(SUM(AMOUNT), 0) AS "amount"
+        FROM (
+            SELECT 'CUR' AS WIN, RETAIL.ID AS BILL_ID, RETAILITEM.TOT_AMT_ACTUAL AS AMOUNT
+              FROM M_RETAIL RETAIL
+              LEFT JOIN M_RETAILITEM RETAILITEM ON RETAIL.ID = RETAILITEM.M_RETAIL_ID
+             WHERE RETAIL.BILLDATE &gt;= TO_NUMBER(TO_CHAR(TRUNC(SYSDATE, 'MM'), 'YYYYMMDD'))
+               AND RETAIL.BILLDATE &lt;= TO_NUMBER(TO_CHAR(SYSDATE, 'YYYYMMDD'))
+               AND RETAIL.STATUS = 2
+               AND RETAIL.REFNO IS NOT NULL
+            UNION ALL
+            SELECT 'CUR', SALE.ID, SALEITEM.TOT_AMTOUT_ACTUAL
+              FROM M_SALE SALE
+              LEFT JOIN M_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_SALE_ID
+             WHERE TRUNC(SALE.OUTTIME) &gt;= TRUNC(SYSDATE, 'MM')
+               AND SALE.OUT_STATUS = 2
+            UNION ALL
+            SELECT 'CUR', SALE.ID, SALEITEM.TOT_AMTIN_ACTUAL * -1
+              FROM M_RET_SALE SALE
+              LEFT JOIN M_RET_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_RET_SALE_ID
+             WHERE TRUNC(SALE.INTIME) &gt;= TRUNC(SYSDATE, 'MM')
+               AND SALE.IN_STATUS = 2
+            UNION ALL
+            SELECT 'PREV', RETAIL.ID, RETAILITEM.TOT_AMT_ACTUAL
+              FROM M_RETAIL RETAIL
+              LEFT JOIN M_RETAILITEM RETAILITEM ON RETAIL.ID = RETAILITEM.M_RETAIL_ID
+             WHERE RETAIL.BILLDATE &gt;= TO_NUMBER(TO_CHAR(TRUNC(ADD_MONTHS(SYSDATE, -1), 'MM'), 'YYYYMMDD'))
+               AND RETAIL.BILLDATE &lt;= TO_NUMBER(TO_CHAR(TRUNC(ADD_MONTHS(SYSDATE, -1)), 'YYYYMMDD'))
+               AND RETAIL.STATUS = 2
+               AND RETAIL.REFNO IS NOT NULL
+            UNION ALL
+            SELECT 'PREV', SALE.ID, SALEITEM.TOT_AMTOUT_ACTUAL
+              FROM M_SALE SALE
+              LEFT JOIN M_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_SALE_ID
+             WHERE TRUNC(SALE.OUTTIME) &gt;= TRUNC(ADD_MONTHS(SYSDATE, -1), 'MM')
+               AND TRUNC(SALE.OUTTIME) &lt;= TRUNC(ADD_MONTHS(SYSDATE, -1))
+               AND SALE.OUT_STATUS = 2
+            UNION ALL
+            SELECT 'PREV', SALE.ID, SALEITEM.TOT_AMTIN_ACTUAL * -1
+              FROM M_RET_SALE SALE
+              LEFT JOIN M_RET_SALEITEM SALEITEM ON SALE.ID = SALEITEM.M_RET_SALE_ID
+             WHERE TRUNC(SALE.INTIME) &gt;= TRUNC(ADD_MONTHS(SYSDATE, -1), 'MM')
+               AND TRUNC(SALE.INTIME) &lt;= TRUNC(ADD_MONTHS(SYSDATE, -1))
+               AND SALE.IN_STATUS = 2
+        )
+        GROUP BY WIN
+    </select>
+</mapper>

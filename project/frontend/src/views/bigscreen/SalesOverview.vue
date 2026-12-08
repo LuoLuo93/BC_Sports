@@ -39,12 +39,12 @@
         <!-- 左栏 -->
         <section class="col col-side">
           <div class="panel tiles-panel">
-            <div class="panel-title">核心指标<em>本月 · 演示</em></div>
+            <div class="panel-title">核心指标<em>本月</em></div>
             <div class="tiles">
-              <div v-for="t in data.tiles" :key="t.label" class="tile">
+              <div v-for="t in tiles" :key="t.label" class="tile">
                 <div class="tile-label">{{ t.label }}</div>
                 <div class="tile-value">{{ fmt(tween[t.label]) }}<small>{{ t.unit }}</small></div>
-                <div class="tile-trend" :class="t.trend >= 0 ? 'up' : 'down'">
+                <div v-if="t.trend !== null" class="tile-trend" :class="t.trend >= 0 ? 'up' : 'down'">
                   {{ t.trend >= 0 ? '▲' : '▼' }} {{ Math.abs(t.trend) }}%
                 </div>
               </div>
@@ -52,12 +52,12 @@
           </div>
 
           <div class="panel flex-1">
-            <div class="panel-title">渠道分布<em>占比 · 演示</em></div>
+            <div class="panel-title">渠道分布<em>占比</em></div>
             <div class="panel-body"><v-chart :option="channelOpt" autoresize /></div>
           </div>
 
           <div class="panel flex-1">
-            <div class="panel-title">品类销售排行<em>TOP 5 · 演示</em></div>
+            <div class="panel-title">品类销售排行<em>TOP 5</em></div>
             <div class="panel-body"><v-chart :option="categoryOpt" autoresize /></div>
           </div>
         </section>
@@ -72,7 +72,6 @@
                 <span v-if="!today" class="digit">—</span>
                 <span v-for="(ch, i) in today ? heroDigits : []" :key="i" :class="ch === ',' ? 'sep' : 'digit'">{{ ch }}</span>
               </div>
-              <div class="hero-sub">累计年度销售(演示) <b>{{ (data.totals.yearSales / 10000).toFixed(2) }}</b> 亿元</div>
             </div>
             <div class="hero-side">
               <div class="mini">
@@ -87,7 +86,7 @@
           </div>
 
           <div class="panel trend-panel">
-            <div class="panel-title">近30日销售趋势<em>万元 / 单 · 演示</em></div>
+            <div class="panel-title">近30日销售趋势<em>万元 / 单</em></div>
             <div class="panel-body"><v-chart :option="trendOpt" autoresize /></div>
           </div>
 
@@ -116,13 +115,13 @@
         <!-- 右栏 -->
         <section class="col col-side">
           <div class="panel goal-panel">
-            <div class="panel-title">本月目标达成<em>{{ monthLabel }} · 演示</em></div>
+            <div class="panel-title">本月目标达成<em>{{ monthLabel }}</em></div>
             <div class="goal-wrap">
               <v-chart :option="goalOpt" autoresize class="goal-chart" />
-              <div class="goal-nums">
-                <div><span>已完成</span><b>{{ data.goal.current }}<small>万</small></b></div>
-                <div><span>目标</span><b>{{ data.goal.target }}<small>万</small></b></div>
-                <div><span>差额</span><b class="hl">{{ data.goal.target - data.goal.current }}<small>万</small></b></div>
+                            <div class="goal-nums">
+                <div><span>已完成</span><b>{{ goalNums.cur }}<small>万</small></b></div>
+                <div><span>目标</span><b>{{ goalNums.tgt }}<small>万</small></b></div>
+                <div><span>差额</span><b class="hl">{{ goalNums.gap }}<small>万</small></b></div>
               </div>
             </div>
           </div>
@@ -140,7 +139,7 @@
           </div>
 
           <div class="panel member-panel">
-            <div class="panel-title">会员增长<em>近12月 · 演示</em></div>
+            <div class="panel-title">会员增长<em>近12月</em></div>
             <div class="panel-body"><v-chart :option="memberOpt" autoresize /></div>
           </div>
         </section>
@@ -155,7 +154,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import '@/utils/echarts'
 import VChart from 'vue-echarts'
 import { getOverviewMock } from './salesOverviewMock'
-import { getSalesToday } from '@/api/bigscreen'
+import { getSalesToday, getSalesTrend, getSalesMonth, getSalesGoal, getSalesMembers } from '@/api/bigscreen'
 import { trendOption, hourlyOption, channelOption, categoryOption, goalGaugeOption, memberOption } from './salesOverviewOptions'
 
 const DESIGN_W = 1920
@@ -211,6 +210,7 @@ function onFsChange() {
 // ============ 数字缓动 ============
 const tween = reactive({ sales: 0, orders: 0, avg: 0 })
 data.tiles.forEach((t) => { tween[t.label] = 0 })
+;['本月销售额', '本月订单数', '本月客单价', '本月日均'].forEach((l) => { tween[l] = 0 })
 const rafs = {}
 function tweenTo(key, to, duration = 1200) {
   cancelAnimationFrame(rafs[key])
@@ -227,7 +227,13 @@ const fmt = (v) => Math.round(v ?? 0).toLocaleString('en-US')
 const heroDigits = computed(() => Math.round(tween.sales).toLocaleString('en-US').split(''))
 
 // ============ 图表 ============
-const trendOpt = computed(() => trendOption({ days: data.days, sales: data.trendSales, orders: data.trendOrders }))
+const trend = ref(null)
+const trendOpt = computed(() => {
+  if (trend.value) {
+    return trendOption({ days: trend.value.days, sales: trend.value.sales, orders: trend.value.orders })
+  }
+  return trendOption({ days: data.days, sales: data.trendSales, orders: data.trendOrders })
+})
 // 金额接口单位为元，图表与排行按万元展示；当前小时之后不画点
 const hourlyOpt = computed(() => {
   const nowHour = new Date().getHours()
@@ -236,9 +242,36 @@ const hourlyOpt = computed(() => {
 })
 const channelOpt = computed(() => channelOption(data.channels))
 const categoryOpt = computed(() => categoryOption(data.categories))
-const goalOpt = computed(() => goalGaugeOption(data.goal.percent))
-const memberOpt = computed(() => memberOption({ months: data.memberMonths, members: data.members }))
+const goalOpt = computed(() => goalGaugeOption(goal.value ? Number(goal.value.percent) : data.goal.percent))
+// 目标达成三数字:真实优先,失败回退mock(万元)
+const goalNums = computed(() => {
+  if (!goal.value) return { cur: data.goal.current, tgt: data.goal.target, gap: data.goal.target - data.goal.current }
+  const wan = (v) => Math.round(Number(v) / 10000)
+  return {
+    cur: wan(goal.value.currentAmount),
+    tgt: wan(goal.value.targetAmount),
+    gap: wan(Number(goal.value.targetAmount) - Number(goal.value.currentAmount)),
+  }
+})
+const memberOpt = computed(() => {
+  if (members.value) {
+    return memberOption({ months: members.value.months.map((m) => parseInt(m.slice(5), 10) + '月'), members: members.value.counts })
+  }
+  return memberOption({ months: data.memberMonths, members: data.members })
+})
 const shops = computed(() => (today.value?.stores ?? []).map((s) => ({ code: s.code, name: s.name, value: s.amount / 10000 })))
+// 左侧核心指标:真实优先,接口失败回退mock
+const tiles = computed(() => {
+  if (!month.value) return data.tiles
+  const m = month.value
+  const wan = (v) => Math.round(Number(v) / 10000)
+  return [
+    { label: '本月销售额', value: wan(m.monthSalesAmount), unit: '万', trend: m.salesMom },
+    { label: '本月订单数', value: m.monthOrderCount, unit: '单', trend: m.ordersMom },
+    { label: '本月客单价', value: Math.round(Number(m.monthAvgOrderAmount)), unit: '元', trend: m.avgMom },
+    { label: '本月日均', value: wan(m.monthAvgPerDayAmount), unit: '万', trend: null },
+  ]
+})
 const shopMax = computed(() => Math.max(1e-9, ...shops.value.map((s) => s.value)))
 const latest = computed(() => (today.value?.latest ?? []).map((b) => ({
   id: `${b.src}-${b.billId}`,
@@ -250,10 +283,13 @@ const latest = computed(() => (today.value?.latest ?? []).map((b) => ({
 
 // ============ 今日数据：每分钟拉取一次（后端缓存60秒）============
 const today = ref(null)
+const month = ref(null)
+const goal = ref(null)
+const members = ref(null)
 const loadError = ref(false)
 const statusText = computed(() => {
   if (loadError.value) return today.value ? `刷新失败 · 数据停留在 ${today.value.queriedAt}` : '今日数据加载失败'
-  return today.value ? `今日数据 ${today.value.queriedAt} · 其余为演示` : '加载中…'
+  return today.value ? `实时数据 ${today.value.queriedAt} · 渠道/品类为演示` : '加载中…'
 })
 async function loadToday() {
   try {
@@ -264,6 +300,24 @@ async function loadToday() {
     tweenTo('sales', res.data.salesAmount, 900)
     tweenTo('orders', res.data.orderCount, 900)
     tweenTo('avg', res.data.avgOrderAmount, 900)
+    getSalesTrend().then((r) => {
+      if (r.code === 200 && r.data) trend.value = r.data
+    }).catch(() => {})
+    getSalesMonth().then((r) => {
+      if (r.code === 200 && r.data) {
+        month.value = r.data
+        tweenTo('本月销售额', tiles.value[0].value, 900)
+        tweenTo('本月订单数', tiles.value[1].value, 900)
+        tweenTo('本月客单价', tiles.value[2].value, 900)
+        tweenTo('本月日均', tiles.value[3].value, 900)
+      }
+    }).catch(() => {})
+    getSalesGoal().then((r) => {
+      if (r.code === 200 && r.data) goal.value = r.data
+    }).catch(() => {})
+    getSalesMembers().then((r) => {
+      if (r.code === 200 && r.data) members.value = r.data
+    }).catch(() => {})
   } catch {
     loadError.value = true
   }

@@ -18,4 +18,9 @@ public interface SalesBudgetFillDailyMapper extends BaseMapper<SalesBudgetFillDa
      * 批量 MERGE upsert（店铺+品牌+预算日期 去重，存在更新金额与维度，不存在插入）
      */
     void mergeBatch(@Param("list") List<SalesBudgetFillDaily> list);
+
+    /**
+     * 本月预算合计（销售总览大屏-目标达成）：本月1日起至月末全量求和
+     */
+    java.math.BigDecimal selectMonthTarget();
 }

@@ -1,0 +1,46 @@
+-- ==========================================================
+-- 数字大屏 - 菜单脚本
+-- 顶级目录「数字大屏」(BIGSCREEN_DIR) + 子菜单「销售总览」(BIGSCREEN_SALES_OVERVIEW)
+-- 页面组件: frontend/src/views/bigscreen/SalesOverview.vue
+-- 路由: /big-screen/sales-overview
+-- 用 BC_SPORTS 身份执行(菜单表在 bc_sports schema)
+-- 幂等: WHERE NOT EXISTS, 重跑跳过
+-- ==========================================================
+SET DEFINE OFF
+WHENEVER SQLERROR EXIT SQL.SQLCODE;
+
+-- 1. 顶级目录: 数字大屏 (menu_type=0)
+INSERT INTO BC_SPORTS_SYS_MENU
+  (ID, PARENT_ID, MENU_NAME, ICON, MENU_TYPE, PATH, PERMISSION, SORT, STATUS, VISIBLE,
+   DESCRIPTION, ICON_COLOR, CREATE_TIME, UPDATE_TIME, CREATE_BY, UPDATE_BY, DELETED)
+SELECT 'BIGSCREEN_DIR', '0', '数字大屏', 'bi-display', 0,
+       '/big-screen', NULL, 45, 1, 1,
+       '数字大屏', NULL, SYSTIMESTAMP, SYSTIMESTAMP, 'admin', 'admin', 0
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM BC_SPORTS_SYS_MENU WHERE ID = 'BIGSCREEN_DIR');
+
+-- 2. 子菜单: 销售总览 (menu_type=1)
+INSERT INTO BC_SPORTS_SYS_MENU
+  (ID, PARENT_ID, MENU_NAME, ICON, MENU_TYPE, PATH, PERMISSION, SORT, STATUS, VISIBLE,
+   DESCRIPTION, ICON_COLOR, CREATE_TIME, UPDATE_TIME, CREATE_BY, UPDATE_BY, DELETED)
+SELECT 'BIGSCREEN_SALES_OVERVIEW', 'BIGSCREEN_DIR', '销售总览', 'bi-bar-chart-line', 1,
+       '/big-screen/sales-overview', 'bigscreen:sales-overview:query', 10, 1, 1,
+       '销售总览大屏', NULL, SYSTIMESTAMP, SYSTIMESTAMP, 'admin', 'admin', 0
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM BC_SPORTS_SYS_MENU WHERE ID = 'BIGSCREEN_SALES_OVERVIEW');
+
+-- 3. 授权给超管角色 (role_id='1') - 子页面
+INSERT INTO BC_SPORTS_SYS_ROLE_MENU (ID, ROLE_ID, MENU_ID, CREATE_TIME, CREATE_BY)
+SELECT RAWTOHEX(SYS_GUID()), '1', 'BIGSCREEN_SALES_OVERVIEW', SYSTIMESTAMP, 'admin'
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM BC_SPORTS_SYS_ROLE_MENU WHERE ROLE_ID = '1' AND MENU_ID = 'BIGSCREEN_SALES_OVERVIEW');
+
+-- 4. 授权给超管角色 (role_id='1') - 目录
+INSERT INTO BC_SPORTS_SYS_ROLE_MENU (ID, ROLE_ID, MENU_ID, CREATE_TIME, CREATE_BY)
+SELECT RAWTOHEX(SYS_GUID()), '1', 'BIGSCREEN_DIR', SYSTIMESTAMP, 'admin'
+  FROM DUAL
+ WHERE NOT EXISTS (SELECT 1 FROM BC_SPORTS_SYS_ROLE_MENU WHERE ROLE_ID = '1' AND MENU_ID = 'BIGSCREEN_DIR');
+
+COMMIT;
+
+EXIT;

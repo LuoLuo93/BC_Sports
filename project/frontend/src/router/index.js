@@ -46,6 +46,8 @@ const routes = [
       { path: 'bi/dw-stock', name: 'DwStockDaily', component: () => import('@/views/bi/DwStockDaily.vue'), meta: { pageTitle: '数仓库存查询' } },
       { path: 'bi/talent-store', name: 'TalentStore', component: () => import('@/views/bi/TalentStore.vue'), meta: { pageTitle: '达人店铺管理' } },
       { path: 'bi/store-whitelist', name: 'StoreWhitelist', component: () => import('@/views/bi/StoreWhitelist.vue'), meta: { pageTitle: '自提店铺白名单' } },
+      // 数字大屏
+      { path: 'big-screen/sales-overview', name: 'SalesOverview', component: () => import('@/views/bigscreen/SalesOverview.vue'), meta: { pageTitle: '销售总览' } },
       // IHR
       { path: 'ihr/employee-management', name: 'IhrEmployee', component: () => import('@/views/ihr/EmployeeManagement.vue'), meta: { pageTitle: '员工管理' } },
       { path: 'ihr/onboarding-management', name: 'IhrOnboarding', component: () => import('@/views/ihr/OnboardingManagement.vue'), meta: { pageTitle: '入职管理' } },
